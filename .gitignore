@@ -1,0 +1,9 @@
+target/
+node_modules/
+web/dist/
+/data/
+/library/
+/downloads/
+*.log
+.DS_Store
+reshub.toml

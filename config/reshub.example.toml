@@ -1,0 +1,84 @@
+# ResHub 配置示例（首次启动若无配置文件会自动生成完整默认配置）
+# 所有相对路径都相对于本配置文件所在目录。环境变量 RESHUB_* 可覆盖常用项（见 README）。
+
+profile = ""              # "" 默认 | "lowmem" 低内存设备（≤512MB）
+
+[server]
+listen = "0.0.0.0:8080"
+data_dir = "./data"       # 数据库、会话、缩略图、日志
+public_url = ""           # RSS 中使用的外部地址，如 http://nas.local:8080
+worker_threads = 0        # 0 = min(CPU, 4)
+
+[library]
+root = "./library"        # 整理后的媒体库
+incoming = "./downloads"  # 下载临时目录（建议与 root 在同一磁盘，整理时为瞬时 rename）
+min_free_space_mb = 512
+watch = true
+
+[aria2]
+path = ""                 # 留空：程序同目录 → PATH 中查找 aria2c
+max_concurrent = 5
+split = 16
+max_connection_per_server = 16
+min_split_size = "1M"
+seed_ratio = 0.0
+max_download_limit = "0"
+max_upload_limit = "0"
+all_proxy = ""
+
+[search]
+timeout_ms = 10000
+proxy = ""                # http://127.0.0.1:7890 或 socks5://127.0.0.1:1080
+builtin = ["nyaa", "yts", "apibay", "1337x"]
+
+# Jackett：在 Jackett 网页复制 "Torznab Feed"（indexers/all 聚合所有已添加站点）
+[[search.torznab]]
+name = "jackett"
+url = "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api"
+api_key = ""
+enabled = false
+
+# Prowlarr：每个索引器的 Torznab 地址形如 http://127.0.0.1:9696/<id>/api
+# [[search.torznab]]
+# name = "prowlarr-1"
+# url = "http://127.0.0.1:9696/1/api"
+# api_key = ""
+
+[ai]
+enabled = false
+base_url = "https://api.deepseek.com/v1"   # OpenAI / Ollama(http://127.0.0.1:11434/v1) 等兼容接口
+api_key = ""
+model = "deepseek-chat"
+always = false
+threshold = 0.75
+
+[tmdb]
+api_key = ""
+
+[organize]
+auto = true
+move_mode = "move"        # move | hardlink（可继续做种）| copy
+
+[share]
+webdav = true
+rss_feed = true
+
+[share.ftp]
+enabled = false
+listen = "0.0.0.0:2121"
+passive_ports = "50000-50100"
+
+[share.smb]
+enabled = false
+share_name = "ResHub"
+port = 445
+guest = true
+
+[transcode]
+enabled = true
+hw_accel = "auto"         # auto | none | videotoolbox | nvenc | qsv | vaapi
+max_jobs = 2
+thumbnails = true
+
+[rss]
+interval_min = 15

@@ -1,0 +1,31 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm, cache-dependency-path: web/pnpm-lock.yaml }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy, rustfmt }
+      - uses: Swatinem/rust-cache@v2
+      - name: install aria2 (for e2e test)
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y aria2 ;;
+            macOS) brew install aria2 ;;
+            Windows) choco install aria2 -y ;;
+          esac
+      - name: web
+        working-directory: web
+        run: pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm exec vite build
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
