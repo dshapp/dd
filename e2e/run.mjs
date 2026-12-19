@@ -739,7 +739,7 @@ async function main() {
   })
   await check('播放信息：直链/字幕/是否需转码', async () => {
     fs.writeFileSync(path.join(appDir, 'library/TV Shows/Some Show/Season 02/Some.Show.S02E05.720p.WEB-DL.zh.srt'), '\ufeff1\r\n00:00:01,000 --> 00:00:02,000\r\n你好\r\n')
-    await until(async () => (await api('/library/items?q=WEB-DL.zh')).total === 1, { timeout: 10000 })
+    await until(async () => (await api('/library/items?kind=subtitle&q=WEB-DL.zh')).total === 1, { timeout: 10000 })
     const it = byName('Some.Show')
     const p = await api('/library/' + it.id + '/play')
     eq(p.subtitles.length, 1)
