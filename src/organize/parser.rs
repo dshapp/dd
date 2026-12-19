@@ -22,7 +22,7 @@ static NXNN: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\b(\d{1,2})x(\d{2,3})\b
 static SEASON_ONLY: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\b(?:S(\d{1,2})|Season[ ._-]?(\d{1,2}))\b").unwrap());
 static CN_SEASON: Lazy<Regex> = Lazy::new(|| Regex::new(r"第([一二三四五六七八九十\d]{1,3})季").unwrap());
 static CN_EP: Lazy<Regex> = Lazy::new(|| Regex::new(r"第(\d{1,4})[集话話]").unwrap());
-static ANIME_EP: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?:\s-\s|\[|【|\s)(\d{1,4})(?:v\d)?(?:\s|\]|】|$|\.)").unwrap());
+static ANIME_EP: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?:\s-\s|\[|【|\s)(\d{1,4})(?:v\d)?(?:\s?[-~]\s?\d{1,4}(?:v\d)?)?(?:\s|\]|】|$|\.)").unwrap());
 static YEAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b((?:19|20)\d{2})\b").unwrap());
 static RES: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\b(2160p|1080p|1080i|720p|576p|480p|4k|uhd)\b").unwrap());
 static NOISE: Lazy<Regex> = Lazy::new(|| {
@@ -207,6 +207,10 @@ mod tests {
         let p = parse("【喵萌奶茶屋】★04月新番★[葬送的芙莉莲][05][1080p][简体]");
         assert_eq!(p.episode, Some(5));
         assert!(!p.title.is_empty());
+        let p = parse("[TestSubs] Frieren Test - 01-02 [1080p]");
+        assert_eq!((p.title.as_str(), p.episode, p.anime_style), ("Frieren Test", Some(1), true));
+        let p = parse("[VCB-Studio] Mushishi [01-26][Ma10p_1080p]");
+        assert_eq!((p.title.as_str(), p.episode, p.anime_style), ("Mushishi", Some(1), true));
         let p = parse("[Erai-raws] One Piece - 1100 [1080p].mkv");
         assert_eq!(p.title, "One Piece");
         assert_eq!(p.episode, Some(1100));

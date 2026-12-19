@@ -245,8 +245,10 @@ impl Downloader {
             o.insert("pause".into(), json!("true"));
         }
         let o = Value::Object(o);
+        // uploaded .torrent / .metalink files are stored locally; metalink URLs go through addUri
+        let uploaded = t.source.starts_with("file:");
         let gid = match t.kind.as_str() {
-            "torrent" | "metalink" => {
+            "torrent" | "metalink" if uploaded => {
                 let bytes = tokio::fs::read(self.torrent_file(id)).await.map_err(|e| RpcError::Other(e.to_string()))?;
                 let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
                 if t.kind == "metalink" {

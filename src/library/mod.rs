@@ -260,6 +260,9 @@ impl Library {
         if !q.kind.is_empty() {
             where_.push("kind = ?".into());
             binds.push(q.kind.clone());
+        } else {
+            // sidecar files (subtitles, torrents) are shown inside folders, not as library entries
+            where_.push("kind NOT IN ('subtitle', 'torrent')".into());
         }
         let order = match q.sort.as_str() {
             "name" => "name COLLATE NOCASE ASC",

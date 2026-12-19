@@ -142,10 +142,9 @@ impl Search {
                 }
                 Ok(Err(e)) => {
                     self.record(&name, false);
-                    errors.push(ProviderError {
-                        provider: name,
-                        message: format!("{e:#}"),
-                    });
+                    let timed_out = e.downcast_ref::<reqwest::Error>().map(|r| r.is_timeout()).unwrap_or(false);
+                    let message = if timed_out { "timeout".to_string() } else { format!("{e:#}") };
+                    errors.push(ProviderError { provider: name, message });
                 }
                 Err(_) => {
                     self.record(&name, false);

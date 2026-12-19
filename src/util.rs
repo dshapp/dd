@@ -217,6 +217,38 @@ fn link_or_copy(from: &Path, to: &Path, hardlink: bool) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// True when both files have the same size and identical bytes.
+pub async fn same_content(a: &Path, b: &Path) -> bool {
+    let (a, b) = (a.to_path_buf(), b.to_path_buf());
+    tokio::task::spawn_blocking(move || -> bool {
+        use std::io::Read;
+        let (Ok(ma), Ok(mb)) = (std::fs::metadata(&a), std::fs::metadata(&b)) else {
+            return false;
+        };
+        if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+            return false;
+        }
+        let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(&a), std::fs::File::open(&b)) else {
+            return false;
+        };
+        let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+        loop {
+            let n = match fa.read(&mut ba) {
+                Ok(n) => n,
+                Err(_) => return false,
+            };
+            if n == 0 {
+                return true;
+            }
+            if fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+                return false;
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 pub async fn remove_any(p: &Path) -> std::io::Result<()> {
     let md = tokio::fs::symlink_metadata(p).await?;
     if md.is_dir() {

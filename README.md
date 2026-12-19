@@ -56,7 +56,8 @@ Docker（含 aria2 + ffmpeg + samba，多架构）：`docker compose -f docker/d
 cd web && pnpm install && pnpm dev        # 前端开发服务器（代理到 127.0.0.1:8080）
 cargo run                                 # 后端
 cd web && pnpm build && cd .. && cargo build --release   # 前端会被嵌入二进制
-cargo test                                # 单元测试 + 端到端测试（需要 aria2c）
+cargo test                                # 单元测试 + 集成测试（需要 aria2c）
+node e2e/run.mjs [--online] [--keep]      # 全链路自测：驱动 release 二进制 + 本地 HTTP/FTP/BT/Torznab/AI/RSS 夹具
 ```
 
 代码结构：

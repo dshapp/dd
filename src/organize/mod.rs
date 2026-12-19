@@ -175,7 +175,7 @@ impl Organizer {
         let mut p = PathBuf::from(util::sanitize_name(&cfg.category_dir(&c.category)));
         let title = util::sanitize_name(&c.title);
         match c.category.as_str() {
-            "movie" => p.push(match c.year {
+            "movie" | "music" => p.push(match c.year {
                 Some(y) => format!("{title} ({y})"),
                 None => title,
             }),
@@ -269,22 +269,43 @@ impl Organizer {
         let target = self.final_target(src, &c);
         let mode = self.ctx.cfg().organize.move_mode;
         let batch = util::random_hex(8);
+        let src_is_dir = src.is_dir();
         let mut moved: Vec<(PathBuf, PathBuf)> = vec![];
-        if src.is_dir() {
+        if src_is_dir {
             // move each file individually so it merges into an existing title/season directory
             let ign = self.ignore_res();
             for f in &files {
                 if ign.iter().any(|r| r.is_match(&f.rel)) {
                     continue;
                 }
-                moved.push((src.join(&f.rel), util::unique_path(&target.join(&f.rel))));
+                moved.push((src.join(&f.rel), target.join(&f.rel)));
             }
         } else {
-            moved.push((src.to_path_buf(), util::unique_path(&target)));
+            moved.push((src.to_path_buf(), target.clone()));
         }
         if moved.is_empty() {
             return Err(AppError::bad("nothing to organize (all files ignored)"));
         }
+        // identical files already in the library are not stored twice; name clashes with different content get " (n)"
+        let mut dups = vec![];
+        let mut resolved = vec![];
+        for (from, to) in moved {
+            if to.exists() && util::same_content(&from, &to).await {
+                dups.push(from);
+            } else {
+                let to = util::unique_path(&to);
+                resolved.push((from, to));
+            }
+        }
+        if !dups.is_empty() {
+            tracing::info!("{} file(s) already in library with identical content, skipped", dups.len());
+            if mode == "move" {
+                for d in &dups {
+                    let _ = tokio::fs::remove_file(d).await;
+                }
+            }
+        }
+        let moved = resolved;
         let now = util::now();
         for (from, to) in &moved {
             let r = sqlx::query("INSERT INTO organize_log(batch, task_id, from_path, to_path, mode, category, title, method, state, created_at) VALUES (?,?,?,?,?,?,?,?, 'pending', ?)")
@@ -316,9 +337,14 @@ impl Organizer {
             }
             self.library.index_path(to).await;
         }
-        if mode == "move" && src.is_dir() {
+        if mode == "move" && src_is_dir {
             let _ = tokio::fs::remove_dir_all(src).await;
         }
+        let target = if src_is_dir {
+            target
+        } else {
+            moved.first().map(|m| m.1.clone()).unwrap_or(target)
+        };
         let rel = util::rel_path(&self.ctx.root, &target).unwrap_or_default();
         tracing::info!("organized {name:?} -> {rel} ({} via {})", c.category, c.method);
         self.ctx.emit(Event::Organized {

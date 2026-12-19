@@ -126,6 +126,14 @@ impl Media {
         }
         let _permit = self.thumb_sem.acquire().await.map_err(|e| AppError::Internal(e.into()))?;
         tokio::fs::create_dir_all(out.parent().unwrap()).await?;
+        // releases often ship a poster/cover image next to the media: prefer it (works without ffmpeg)
+        if matches!(kind, "video" | "audio") {
+            if let Some(poster) = sibling_poster(src) {
+                if self.image_thumb(&poster, &out).await.is_ok() {
+                    return Ok(out);
+                }
+            }
+        }
         match kind {
             "image" => {
                 let (s, o) = (src.to_path_buf(), out.clone());
@@ -157,6 +165,16 @@ impl Media {
             _ => return Err(AppError::NotFound("no thumbnail".into())),
         }
         Ok(out)
+    }
+
+    async fn image_thumb(&self, src: &Path, out: &Path) -> anyhow::Result<()> {
+        let (s, o) = (src.to_path_buf(), out.to_path_buf());
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let img = image::ImageReader::open(&s)?.with_guessed_format()?.decode()?;
+            img.thumbnail(400, 400).to_rgb8().save_with_format(&o, image::ImageFormat::Jpeg)?;
+            Ok(())
+        })
+        .await?
     }
 
     async fn ffmpeg_thumb(&self, src: &Path, out: &Path, at: f64) -> ApiResult<()> {
@@ -369,6 +387,23 @@ impl Media {
     }
 }
 
+/// poster/cover/folder image beside a media file: "<stem>.jpg", "<stem>-poster.jpg", "poster.jpg", "cover.jpg", "folder.jpg".
+pub fn sibling_poster(media: &Path) -> Option<PathBuf> {
+    let dir = media.parent()?;
+    let stem = media.file_stem()?.to_string_lossy().to_string();
+    let mut names = vec![];
+    for ext in ["jpg", "jpeg", "png", "webp"] {
+        names.push(format!("{stem}.{ext}"));
+        names.push(format!("{stem}-poster.{ext}"));
+    }
+    for base in ["poster", "cover", "folder", "fanart"] {
+        for ext in ["jpg", "jpeg", "png", "webp"] {
+            names.push(format!("{base}.{ext}"));
+        }
+    }
+    names.into_iter().map(|n| dir.join(n)).find(|p| p.is_file())
+}
+
 fn count_segments(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
         .map(|r| r.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".ts")).count() as u64)
@@ -443,6 +478,18 @@ mod tests {
         assert!(!Media::browser_playable("mkv", Some("h264"), Some("aac")));
         assert!(!Media::browser_playable("mp4", Some("hevc"), Some("aac")));
         assert!(!Media::browser_playable("mp4", Some("h264"), Some("ac3")));
+    }
+
+    #[test]
+    fn poster_lookup() {
+        let d = tempfile::tempdir().unwrap();
+        let v = d.path().join("Movie.mkv");
+        std::fs::write(&v, "x").unwrap();
+        assert_eq!(sibling_poster(&v), None);
+        std::fs::write(d.path().join("cover.png"), "x").unwrap();
+        assert_eq!(sibling_poster(&v), Some(d.path().join("cover.png")));
+        std::fs::write(d.path().join("Movie-poster.jpg"), "x").unwrap();
+        assert_eq!(sibling_poster(&v), Some(d.path().join("Movie-poster.jpg")));
     }
 
     #[test]

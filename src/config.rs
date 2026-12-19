@@ -86,6 +86,8 @@ pub struct Aria2Config {
     pub bt_trackers: Vec<String>,
     pub all_proxy: String,
     pub user_agent: String,
+    /// BitTorrent / DHT listen port (TCP + UDP); forward it on your router for better speeds
+    pub bt_listen_port: u16,
     pub extra_args: Vec<String>,
 }
 impl Default for Aria2Config {
@@ -111,6 +113,7 @@ impl Default for Aria2Config {
                 "udp://open.stealth.si:80/announce".into(),
             ],
             all_proxy: String::new(),
+            bt_listen_port: 51413,
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36".into(),
             extra_args: vec![],
         }
@@ -239,6 +242,7 @@ impl Default for OrganizeConfig {
                 r"(?i)\.(nfo|url|lnk|txt|exe\.txt)$".into(),
                 r"(?i)(^|[\\/])sample([\\/]|\.|$)".into(),
                 r"(?i)\.aria2$".into(),
+                r"(?i)\.torrent$".into(),
             ],
         }
     }

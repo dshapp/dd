@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Input, Select, Table, Button, Space, Tag, Alert, App, Tooltip, Typography, Modal } from 'antd'
+import { Input, Select, Table, Button, Space, Tag, Alert, App, Tooltip, Typography } from 'antd'
 import { DownloadOutlined, CopyOutlined, LinkOutlined } from '@ant-design/icons'
 import { api, fmtBytes, SearchResult, CATEGORIES, catLabel } from '../api'
 import type { PageProps } from '../App'
@@ -12,12 +12,12 @@ export default function SearchPage({ isAdmin, go }: PageProps) {
   const [loading, setLoading] = useState(false)
   const [res, setRes] = useState<{ results: SearchResult[]; errors: { provider: string; message: string }[]; took_ms: number } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
 
   useEffect(() => { api<string[]>('/search/providers').then(setProviders).catch(() => {}) }, [])
   useEffect(() => {
     if (!localStorage.getItem('reshub_disclaimer')) {
-      Modal.info({ title: '使用声明', content: '搜索结果来自第三方公开索引。请仅下载你有权获取的内容，并遵守当地法律法规。', onOk: () => localStorage.setItem('reshub_disclaimer', '1') })
+      modal.info({ title: '使用声明', content: '搜索结果来自第三方公开索引。请仅下载你有权获取的内容，并遵守当地法律法规。', onOk: () => localStorage.setItem('reshub_disclaimer', '1') })
     }
   }, [])
 
