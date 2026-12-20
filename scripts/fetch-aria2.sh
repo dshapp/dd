@@ -23,7 +23,9 @@ esac
 url="https://github.com/abcfy2/aria2-static-build/releases/download/${STATIC_VER}/${asset}"
 echo "fetching $url"
 curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$url" -o "$tmp/a.zip"
-unzip -q "$tmp/a.zip" -d "$tmp/x"
+mkdir -p "$tmp/x"
+if command -v unzip >/dev/null; then unzip -q "$tmp/a.zip" -d "$tmp/x"
+else (cd "$tmp/x" && 7z x -y -bso0 ../a.zip); fi   # Windows runners ship 7z but not unzip
 find "$tmp/x" -type f \( -name aria2c -o -name aria2c.exe \) -exec cp {} "$OUT/" \;
 chmod +x "$OUT"/aria2c* 2>/dev/null || true
 ls -la "$OUT"

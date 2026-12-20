@@ -49,12 +49,23 @@ else
     esac
   fi
   echo "fetching $url"
-  curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$url" -o "$tmp/ff.archive"
   mkdir "$tmp/ff"
-  case "$url" in
-    *.zip) unzip -q "$tmp/ff.archive" -d "$tmp/ff" ;;
-    *)     tar xf "$tmp/ff.archive" -C "$tmp/ff" ;;
-  esac
+  # mirrors occasionally return truncated files / error pages: verify and re-download
+  ok=""
+  for attempt in 1 2 3 4 5; do
+    rm -rf "$tmp/ff.archive" "$tmp/ff"/*
+    curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$url" -o "$tmp/ff.archive" || true
+    echo "  attempt $attempt: $(wc -c <"$tmp/ff.archive" 2>/dev/null || echo 0) bytes"
+    case "$url" in
+      *.zip)    if command -v unzip >/dev/null; then unzip -q "$tmp/ff.archive" -d "$tmp/ff" && ok=1
+                else (cd "$tmp/ff" && 7z x -y -bso0 ../ff.archive) && ok=1; fi ;;
+      *.tar.xz) xz -t "$tmp/ff.archive" && tar xJf "$tmp/ff.archive" -C "$tmp/ff" && ok=1 ;;
+      *)        tar xf "$tmp/ff.archive" -C "$tmp/ff" && ok=1 ;;
+    esac
+    [ -n "$ok" ] && break
+    sleep $((attempt * 10))
+  done
+  [ -n "$ok" ] || { echo "failed to download a valid archive from $url" >&2; exit 1; }
   for n in ffmpeg ffprobe; do
     f=$(find "$tmp/ff" -type f -name "$n$exe" | head -1)
     [ -n "$f" ] || { echo "$n$exe not found in archive" >&2; exit 1; }
