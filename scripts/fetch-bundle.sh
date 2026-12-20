@@ -38,41 +38,53 @@ fi
 if [ -n "${FFMPEG_BIN:-}" ]; then
   cp "$FFMPEG_BIN" "$tmp/ffmpeg$exe"; cp "${FFPROBE_BIN:?FFPROBE_BIN required with FFMPEG_BIN}" "$tmp/ffprobe$exe"
 else
-  url="${FFMPEG_URL:-}"
-  if [ -z "$url" ]; then
+  # verified download: mirrors/CDNs occasionally return truncated files or HTML error pages
+  get() { # <url> <out> <check-cmd...>
+    local url="$1" out="$2"; shift 2
+    for attempt in 1 2 3 4 5; do
+      rm -f "$out"
+      curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$url" -o "$out" || true
+      if [ -s "$out" ] && "$@" "$out" 2>/dev/null; then return 0; fi
+      echo "  attempt $attempt failed ($(wc -c <"$out" 2>/dev/null || echo 0) bytes): $url" >&2
+      sleep $((attempt * 10))
+    done
+    echo "failed to download $url" >&2; return 1
+  }
+  if [ -n "${FFMPEG_URL:-}" ]; then
+    # custom archive containing ffmpeg + ffprobe (.zip / .tar.xz / .tar.gz)
+    mkdir "$tmp/ff"
+    case "$FFMPEG_URL" in
+      *.zip)    get "$FFMPEG_URL" "$tmp/ff.archive" true
+                if command -v unzip >/dev/null; then unzip -q "$tmp/ff.archive" -d "$tmp/ff"
+                else (cd "$tmp/ff" && 7z x -y -bso0 ../ff.archive); fi ;;
+      *.tar.xz) get "$FFMPEG_URL" "$tmp/ff.archive" xz -t; tar xJf "$tmp/ff.archive" -C "$tmp/ff" ;;
+      *)        get "$FFMPEG_URL" "$tmp/ff.archive" true; tar xf "$tmp/ff.archive" -C "$tmp/ff" ;;
+    esac
+    for n in ffmpeg ffprobe; do
+      f=$(find "$tmp/ff" -type f -name "$n$exe" | head -1)
+      [ -n "$f" ] || { echo "$n$exe not found in archive" >&2; exit 1; }
+      cp "$f" "$tmp/$n$exe"
+    done
+    find "$tmp/ff" -maxdepth 3 -type f \( -iname 'GPL*' -o -iname 'LICENSE*' -o -iname 'COPYING*' \) -exec cp {} "$OUT/" \; 2>/dev/null || true
+  else
+    # default: static builds hosted on GitHub (https://github.com/eugeneware/ffmpeg-static)
+    FF_TAG="${FFMPEG_STATIC_TAG:-b6.1.1}"
     case "$TARGET" in
-      x86_64-unknown-linux-*)         url="https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz" ;;
-      aarch64-unknown-linux-*)        url="https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz" ;;
-      armv7-unknown-linux-*)          url="https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-armhf-static.tar.xz" ;;
-      *-pc-windows-*)                 url="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" ;;
+      x86_64-unknown-linux-*)  plat=linux-x64 ;;
+      aarch64-unknown-linux-*) plat=linux-arm64 ;;
+      armv7-unknown-linux-*)   plat=linux-arm ;;
+      x86_64-pc-windows-*)     plat=win32-x64 ;;
       *) echo "  ffmpeg: no static build known for $TARGET (set FFMPEG_BIN/FFMPEG_URL); skipped"; exit 0 ;;
     esac
+    base="https://github.com/eugeneware/ffmpeg-static/releases/download/$FF_TAG"
+    for n in ffmpeg ffprobe; do
+      echo "fetching $base/$n-$plat.gz"
+      get "$base/$n-$plat.gz" "$tmp/$n.gz" gzip -t
+      gzip -dc "$tmp/$n.gz" > "$tmp/$n$exe"
+    done
+    get "$base/$plat.LICENSE" "$OUT/FFMPEG-LICENSE.txt" true || true
+    get "$base/$plat.README" "$OUT/FFMPEG-README.txt" true || true
   fi
-  echo "fetching $url"
-  mkdir "$tmp/ff"
-  # mirrors occasionally return truncated files / error pages: verify and re-download
-  ok=""
-  for attempt in 1 2 3 4 5; do
-    rm -rf "$tmp/ff.archive" "$tmp/ff"/*
-    curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$url" -o "$tmp/ff.archive" || true
-    echo "  attempt $attempt: $(wc -c <"$tmp/ff.archive" 2>/dev/null || echo 0) bytes"
-    case "$url" in
-      *.zip)    if command -v unzip >/dev/null; then unzip -q "$tmp/ff.archive" -d "$tmp/ff" && ok=1
-                else (cd "$tmp/ff" && 7z x -y -bso0 ../ff.archive) && ok=1; fi ;;
-      *.tar.xz) xz -t "$tmp/ff.archive" && tar xJf "$tmp/ff.archive" -C "$tmp/ff" && ok=1 ;;
-      *)        tar xf "$tmp/ff.archive" -C "$tmp/ff" && ok=1 ;;
-    esac
-    [ -n "$ok" ] && break
-    sleep $((attempt * 10))
-  done
-  [ -n "$ok" ] || { echo "failed to download a valid archive from $url" >&2; exit 1; }
-  for n in ffmpeg ffprobe; do
-    f=$(find "$tmp/ff" -type f -name "$n$exe" | head -1)
-    [ -n "$f" ] || { echo "$n$exe not found in archive" >&2; exit 1; }
-    cp "$f" "$tmp/$n$exe"
-  done
-  # license texts travel with the release (GPL: binaries are redistributed unmodified)
-  find "$tmp/ff" -maxdepth 3 -type f \( -iname 'GPL*' -o -iname 'LICENSE*' -o -iname 'COPYING*' \) -exec cp {} "$OUT/" \; 2>/dev/null || true
 fi
 pack "$tmp/ffmpeg$exe" ffmpeg
 pack "$tmp/ffprobe$exe" ffprobe

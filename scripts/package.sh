@@ -18,7 +18,7 @@ if [ "$KIND" = full ]; then
   cat > "$out/licenses/THIRD-PARTY.txt" <<'EOF'
 This build embeds unmodified third-party programs, extracted to <data_dir>/bin on first run:
   aria2   (GPL-2.0-or-later)  https://github.com/aria2/aria2          static build: https://github.com/abcfy2/aria2-static-build
-  FFmpeg  (GPL-3.0-or-later)  https://ffmpeg.org/download.html       static builds: https://johnvansickle.com/ffmpeg/ (Linux), https://www.gyan.dev/ffmpeg/builds/ (Windows)
+  FFmpeg  (GPL-3.0-or-later)  https://ffmpeg.org/download.html       static builds: https://github.com/eugeneware/ffmpeg-static (see FFMPEG-README.txt)
 Source code for these programs is available from the links above.
 EOF
 else
