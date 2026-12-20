@@ -168,8 +168,13 @@ impl Aria2 {
         if !c.bt_trackers.is_empty() {
             a.push(format!("--bt-tracker={}", c.bt_trackers.join(",")));
         }
-        if !c.all_proxy.is_empty() {
-            a.push(format!("--all-proxy={}", c.all_proxy));
+        let proxy = self.ctx.cfg().download_default_proxy();
+        if !proxy.is_empty() {
+            if crate::config::is_aria2_proxy(&proxy) {
+                a.push(format!("--all-proxy={proxy}"));
+            } else {
+                tracing::warn!("download proxy {proxy} is not an HTTP proxy; aria2 only supports http:// proxies, ignored");
+            }
         }
         if cfg!(windows) {
             a.push("--disable-ipv6=true".into());

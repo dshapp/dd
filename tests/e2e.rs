@@ -192,34 +192,10 @@ async fn download_organize_serve() {
     let r = c.get(&enclosure).header("Range", "bytes=0-9").send().await.unwrap();
     assert_eq!(r.status(), 206);
 
-    // organize log + undo moves the file back
-    let log: serde_json::Value = c
-        .get(format!("{base}/api/organize/log"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let batch = log[0]["batch"].as_str().unwrap().to_string();
-    let r = c.post(format!("{base}/api/organize/undo/{batch}")).bearer_auth(&token).send().await.unwrap();
-    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
-    assert!(!dest.exists());
-    assert!(!st.ctx.root.join("Movies").exists(), "empty dirs pruned");
-    assert_eq!(st.dl.get(id).await.unwrap().status, "complete");
-
-    // manual re-organize of the task through the API
-    let r: serde_json::Value = c
-        .post(format!("{base}/api/tasks/{id}/organize"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(r["to"], rel);
+    // organizing an already organized task is rejected
+    let r = c.post(format!("{base}/api/tasks/{id}/organize")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(r.status(), 409, "{}", r.text().await.unwrap());
+    assert_eq!(st.dl.get(id).await.unwrap().organized_path.as_deref(), Some(rel));
 
     // classifier preview
     let p: serde_json::Value = c

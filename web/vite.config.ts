@@ -1,10 +1,11 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 
 const target = process.env.RESHUB_URL || 'http://127.0.0.1:8080'
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   server: {
     proxy: {
       '/api': { target, ws: true },
@@ -14,11 +15,9 @@ export default defineConfig({
     },
   },
   build: {
-    chunkSizeWarningLimit: 2000,
+    chunkSizeWarningLimit: 700,
     rollupOptions: {
-      output: {
-        manualChunks: { antd: ['antd', '@ant-design/icons'], hls: ['hls.js'] },
-      },
+      output: { manualChunks: { react: ['react', 'react-dom'] } },
     },
   },
   test: { environment: 'node' },

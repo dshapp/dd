@@ -29,6 +29,8 @@ pub struct Ctx {
     pub ffprobe: Option<PathBuf>,
     pub started: std::time::Instant,
     http: RwLock<reqwest::Client>,
+    /// One client per proxy URL, rebuilt whenever the configuration changes
+    clients: std::sync::Mutex<std::collections::HashMap<String, reqwest::Client>>,
 }
 
 impl Ctx {
@@ -45,7 +47,7 @@ impl Ctx {
         ffprobe: Option<PathBuf>,
     ) -> Self {
         let (events, _) = broadcast::channel(256);
-        let http = build_client(&cfg.search.proxy, cfg.search.timeout_ms);
+        let http = build_client(&cfg.resolve_proxy(&cfg.search.proxy, ""), cfg.search.timeout_ms);
         Ctx {
             cfg: RwLock::new(cfg),
             cfg_path,
@@ -59,6 +61,7 @@ impl Ctx {
             ffprobe,
             started: std::time::Instant::now(),
             http: RwLock::new(http),
+            clients: Default::default(),
         }
     }
 
@@ -72,8 +75,17 @@ impl Ctx {
     }
 
     pub fn set_cfg(&self, c: Config) {
-        *self.http.write().unwrap() = build_client(&c.search.proxy, c.search.timeout_ms);
+        *self.http.write().unwrap() = build_client(&c.resolve_proxy(&c.search.proxy, ""), c.search.timeout_ms);
+        self.clients.lock().unwrap().clear();
         *self.cfg.write().unwrap() = c;
+    }
+
+    /// HTTP client going through `proxy` ("" = direct), with the search timeout.
+    pub fn http_via(&self, proxy: &str) -> reqwest::Client {
+        let mut m = self.clients.lock().unwrap();
+        m.entry(proxy.to_string())
+            .or_insert_with(|| build_client(proxy, self.cfg.read().unwrap().search.timeout_ms))
+            .clone()
     }
 
     /// HTTP client for outbound internet requests (search, AI, RSS), honouring the configured proxy.

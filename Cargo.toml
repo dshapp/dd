@@ -48,6 +48,15 @@ clap = { version = "4", features = ["derive", "env"] }
 fs2 = "0.4"
 bytes = "1"
 dunce = "1"
+ruzstd = { version = "0.8", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[features]
+default = []
+# Embed aria2c / ffmpeg / ffprobe into the executable (prepare them with scripts/fetch-bundle.sh)
+bundled = ["dep:ruzstd"]
 
 [dev-dependencies]
 tempfile = "3"

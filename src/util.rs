@@ -13,7 +13,8 @@ pub fn random_hex(bytes: usize) -> String {
     hex::encode(b)
 }
 
-/// Locate an external binary: explicit config, sidecar next to our executable, PATH, common dirs.
+/// Locate an external binary: explicit config, embedded (`bundled` feature), sidecar next to
+/// our executable, PATH, common dirs.
 pub fn find_binary(configured: &str, name: &str) -> Option<PathBuf> {
     if !configured.is_empty() {
         let p = PathBuf::from(configured);
@@ -22,7 +23,7 @@ pub fn find_binary(configured: &str, name: &str) -> Option<PathBuf> {
         }
         return which(configured);
     }
-    which(name)
+    crate::bundled::path(name).or_else(|| which(name))
 }
 
 pub fn which(name: &str) -> Option<PathBuf> {

@@ -1,0 +1,18 @@
+# Release image built from the prebuilt static binaries (see .github/workflows/release.yml).
+# Context: docker/ with bin/<amd64|arm64|arm>/reshub staged by CI.
+FROM alpine:3.21
+ARG TARGETARCH
+# aria2: download engine; ffmpeg: thumbnails + transcoding; samba: optional SMB share
+RUN apk add --no-cache aria2 ffmpeg samba-server ca-certificates tzdata tini \
+ && mkdir -p /config /library /downloads
+COPY bin/${TARGETARCH}/reshub /usr/local/bin/reshub
+ENV RESHUB_CONFIG=/config/reshub.toml \
+    RESHUB_DATA_DIR=/config/data \
+    RESHUB_LIBRARY_ROOT=/library \
+    RESHUB_INCOMING=/downloads \
+    TZ=Asia/Shanghai
+VOLUME ["/config", "/library", "/downloads"]
+# web, ftp, ftp passive, bittorrent
+EXPOSE 8080 2121 50000-50100 51413 51413/udp
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["reshub"]

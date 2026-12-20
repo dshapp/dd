@@ -19,6 +19,47 @@ pub struct Config {
     pub share: ShareConfig,
     pub transcode: TranscodeConfig,
     pub rss: RssConfig,
+    /// Named proxies that search sources and downloads can refer to by name
+    pub proxies: Vec<ProxyDef>,
+}
+
+/// Value of a proxy selector meaning "connect directly, ignore any default proxy".
+pub const DIRECT: &str = "direct";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct ProxyDef {
+    pub name: String,
+    /// http://, https://, socks5:// or socks5h:// (DNS resolved by the proxy)
+    pub url: String,
+}
+
+/// Download proxy rule: links matching `pattern` use `proxy`. First match wins.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct ProxyRule {
+    /// Comma separated: a domain (also matches subdomains, "*.x.com" accepted), "bt" for magnet/torrent tasks, or "*"
+    pub pattern: String,
+    /// Proxy name, a proxy URL, or "direct"
+    pub proxy: String,
+}
+
+pub fn is_aria2_proxy(url: &str) -> bool {
+    let l = url.trim().to_lowercase();
+    l.starts_with("http://") || l.starts_with("https://") || l.starts_with("ftp://")
+}
+
+fn rule_matches(pattern: &str, host: Option<&str>, bt: bool) -> bool {
+    pattern.split(',').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).any(|p| {
+        if p == "*" {
+            return true;
+        }
+        if p == "bt" {
+            return bt;
+        }
+        let d = p.trim_start_matches("*.").trim_start_matches('.');
+        host.is_some_and(|h| h == d || h.ends_with(&format!(".{d}")))
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +130,8 @@ pub struct Aria2Config {
     /// BitTorrent / DHT listen port (TCP + UDP); forward it on your router for better speeds
     pub bt_listen_port: u16,
     pub extra_args: Vec<String>,
+    /// Per-link proxy rules; links matching none use `all_proxy`
+    pub proxy_rules: Vec<ProxyRule>,
 }
 impl Default for Aria2Config {
     fn default() -> Self {
@@ -114,6 +157,7 @@ impl Default for Aria2Config {
             ],
             all_proxy: String::new(),
             bt_listen_port: 51413,
+            proxy_rules: vec![],
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36".into(),
             extra_args: vec![],
         }
@@ -145,22 +189,62 @@ impl Default for TorznabIndexer {
 #[serde(default)]
 pub struct SearchConfig {
     pub timeout_ms: u64,
-    /// http://, https:// or socks5:// proxy for search & AI requests
+    /// Default proxy for search & AI requests: a proxy name, a URL (http://, socks5://...) or empty for none
     pub proxy: String,
-    /// Built-in providers: nyaa, yts, apibay, 1337x
+    /// Per-source proxy, source name -> proxy name / URL / "direct". Missing = `proxy`.
+    pub source_proxy: BTreeMap<String, String>,
+    /// Built-in providers, see `search::providers::CATALOG`
     pub builtin: Vec<String>,
-    /// Mirror overrides, provider name -> base url
+    /// Mirror overrides, provider name -> base url (comma separated; tried before the built-in mirrors)
     pub base_urls: BTreeMap<String, String>,
     pub torznab: Vec<TorznabIndexer>,
+    /// General web search engines used to find pages with magnet / torrent links
+    pub engines: Vec<WebEngine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WebEngine {
+    /// Source name shown in results; empty = kind
+    pub name: String,
+    /// brave | duckduckgo | bing | google | searxng
+    pub kind: String,
+    pub enabled: bool,
+    /// Appended to the user's query, steers the engine towards download pages
+    pub suffix: String,
+    /// Result pages opened per search to extract links from
+    pub max_pages: u32,
+    /// google: Custom Search API key
+    pub api_key: String,
+    /// google: Programmable Search Engine id
+    pub cx: String,
+    /// searxng: instance base URL
+    pub url: String,
+}
+impl Default for WebEngine {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            kind: "brave".into(),
+            enabled: true,
+            suffix: "magnet torrent".into(),
+            max_pages: 8,
+            api_key: String::new(),
+            cx: String::new(),
+            url: String::new(),
+        }
+    }
 }
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             timeout_ms: 10_000,
             proxy: String::new(),
-            builtin: vec!["nyaa".into(), "yts".into(), "apibay".into(), "1337x".into()],
+            source_proxy: BTreeMap::new(),
+            builtin: crate::search::providers::default_enabled(),
             base_urls: BTreeMap::new(),
             torznab: vec![],
+            engines: vec![],
         }
     }
 }
@@ -362,6 +446,9 @@ impl Config {
         for t in &mut c.search.torznab {
             mask(&mut t.api_key);
         }
+        for e in &mut c.search.engines {
+            mask(&mut e.api_key);
+        }
         c
     }
 
@@ -372,6 +459,18 @@ impl Config {
         }
         if self.tmdb.api_key == MASK {
             self.tmdb.api_key = old.tmdb.api_key.clone();
+        }
+        for (i, e) in self.search.engines.iter_mut().enumerate() {
+            if e.api_key == MASK {
+                e.api_key = old
+                    .search
+                    .engines
+                    .iter()
+                    .find(|o| o.kind == e.kind && o.name == e.name)
+                    .or_else(|| old.search.engines.get(i))
+                    .map(|o| o.api_key.clone())
+                    .unwrap_or_default();
+            }
         }
         for t in &mut self.search.torznab {
             if t.api_key == MASK {
@@ -429,6 +528,68 @@ impl Config {
         if let Some(v) = env("PROXY") {
             self.search.proxy = v;
         }
+    }
+
+    /// Resolve a proxy selector to a proxy URL ("" = direct connection).
+    /// `spec`: "" = use `default`, "direct" = none, a configured proxy name, or a literal proxy URL.
+    pub fn resolve_proxy(&self, spec: &str, default: &str) -> String {
+        let spec = spec.trim();
+        if spec.is_empty() {
+            return if default.trim().is_empty() {
+                String::new()
+            } else {
+                self.resolve_proxy(default, "")
+            };
+        }
+        if spec == DIRECT {
+            return String::new();
+        }
+        if let Some(p) = self.proxies.iter().find(|p| p.name == spec) {
+            return p.url.trim().to_string();
+        }
+        if spec.contains("://") {
+            return spec.to_string();
+        }
+        tracing::warn!("unknown proxy \"{spec}\", connecting directly");
+        String::new()
+    }
+
+    /// Proxy URL for a search source ("" = direct).
+    pub fn search_proxy_for(&self, source: &str) -> String {
+        let spec = self.search.source_proxy.get(source).map(String::as_str).unwrap_or("");
+        self.resolve_proxy(spec, &self.search.proxy)
+    }
+
+    /// Default download proxy URL ("" = direct).
+    pub fn download_default_proxy(&self) -> String {
+        self.resolve_proxy(&self.aria2.all_proxy, "")
+    }
+
+    /// Proxy for one download: `explicit` (per task) wins, then the first matching rule.
+    /// `None` = nothing specific, the engine-wide default applies.
+    pub fn download_proxy_for(&self, uri: &str, kind: &str, explicit: &str) -> Option<String> {
+        if !explicit.trim().is_empty() {
+            return Some(self.resolve_proxy(explicit, &self.aria2.all_proxy));
+        }
+        let host = reqwest::Url::parse(uri).ok().and_then(|u| u.host_str().map(str::to_lowercase));
+        let bt = matches!(kind, "magnet" | "torrent");
+        let rule = self.aria2.proxy_rules.iter().find(|r| rule_matches(&r.pattern, host.as_deref(), bt))?;
+        Some(self.resolve_proxy(&rule.proxy, &self.aria2.all_proxy))
+    }
+
+    /// aria2 only speaks HTTP/HTTPS/FTP proxies; return a message for every download proxy it cannot use.
+    pub fn download_proxy_errors(&self) -> Vec<String> {
+        let mut specs: Vec<(String, String)> = vec![("默认下载代理".into(), self.aria2.all_proxy.clone())];
+        for r in &self.aria2.proxy_rules {
+            specs.push((format!("规则 {}", r.pattern), r.proxy.clone()));
+        }
+        specs
+            .into_iter()
+            .filter_map(|(what, spec)| {
+                let url = self.resolve_proxy(&spec, "");
+                (!url.is_empty() && !is_aria2_proxy(&url)).then(|| format!("{what}：{url} 不是 HTTP 代理，aria2 只支持 http:// 代理"))
+            })
+            .collect()
     }
 
     /// Settings derived from the profile; applied at runtime only, never persisted.
@@ -494,5 +655,51 @@ mod tests {
         let partial: Config = toml::from_str("[server]\nlisten='127.0.0.1:1'").unwrap();
         assert_eq!(partial.server.listen, "127.0.0.1:1");
         assert_eq!(partial.aria2.split, 16);
+    }
+
+    #[test]
+    fn proxy_resolution() {
+        let mut c = Config {
+            proxies: vec![ProxyDef {
+                name: "clash".into(),
+                url: "socks5h://127.0.0.1:1086".into(),
+            }],
+            ..Default::default()
+        };
+        c.search.proxy = "clash".into();
+        c.search.source_proxy.insert("dmhy".into(), DIRECT.into());
+        c.search.source_proxy.insert("yts".into(), "http://1.2.3.4:8080".into());
+        assert_eq!(c.search_proxy_for("nyaa"), "socks5h://127.0.0.1:1086");
+        assert_eq!(c.search_proxy_for("dmhy"), "");
+        assert_eq!(c.search_proxy_for("yts"), "http://1.2.3.4:8080");
+        c.search.proxy = String::new();
+        assert_eq!(c.search_proxy_for("nyaa"), "");
+
+        c.aria2.all_proxy = "clash".into();
+        c.aria2.proxy_rules = vec![
+            ProxyRule {
+                pattern: "*.cn, baidu.com".into(),
+                proxy: DIRECT.into(),
+            },
+            ProxyRule {
+                pattern: "bt".into(),
+                proxy: "http://9.9.9.9:1".into(),
+            },
+        ];
+        assert_eq!(c.download_proxy_for("https://dl.example.cn/a.zip", "http", ""), Some(String::new()));
+        assert_eq!(c.download_proxy_for("https://pan.baidu.com/x", "http", ""), Some(String::new()));
+        assert_eq!(c.download_proxy_for("https://notbaidu.com/x", "http", ""), None);
+        assert_eq!(c.download_proxy_for("magnet:?xt=urn:btih:aa", "magnet", ""), Some("http://9.9.9.9:1".into()));
+        assert_eq!(
+            c.download_proxy_for("https://pan.baidu.com/x", "http", "clash"),
+            Some("socks5h://127.0.0.1:1086".into())
+        );
+        assert_eq!(c.download_default_proxy(), "socks5h://127.0.0.1:1086");
+
+        let s = toml::to_string_pretty(&c).unwrap();
+        let back: Config = toml::from_str(&s).unwrap();
+        assert_eq!(back.proxies, c.proxies);
+        assert_eq!(back.aria2.proxy_rules, c.aria2.proxy_rules);
+        assert_eq!(back.search.source_proxy, c.search.source_proxy);
     }
 }

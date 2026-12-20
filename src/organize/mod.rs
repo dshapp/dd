@@ -57,12 +57,14 @@ impl Organizer {
                 tracing::error!("organize recovery: {e:#}");
             }
             // also pick up finished-but-unorganized tasks from before a restart
-            if let Ok(ids) = sqlx::query_as::<_, (i64,)>("SELECT id FROM tasks WHERE status='complete' AND auto_organize=1 AND organized_path IS NULL")
-                .fetch_all(&me.ctx.db)
-                .await
+            if let Ok(rows) =
+                sqlx::query_as::<_, (i64, bool, String)>("SELECT id, auto_organize, options FROM tasks WHERE status='complete' AND organized_path IS NULL")
+                    .fetch_all(&me.ctx.db)
+                    .await
             {
-                if me.ctx.cfg().organize.auto {
-                    for (id,) in ids {
+                let auto = me.ctx.cfg().organize.auto;
+                for (id, auto_org, options) in rows {
+                    if (auto && auto_org) || save_dir_of(&options).is_some() {
                         me.organize_task_logged(id).await;
                     }
                 }
@@ -244,7 +246,10 @@ impl Organizer {
             }
             wrap
         };
-        let to = self.organize_path(&src, Some(id), None).await?;
+        let to = match save_dir_of(&t.options) {
+            Some(d) => self.place_path(&src, Some(id), &d).await?,
+            None => self.organize_path(&src, Some(id), None).await?,
+        };
         sqlx::query("UPDATE tasks SET status='organized', organized_path=? WHERE id=?")
             .bind(&to)
             .bind(id)
@@ -257,16 +262,37 @@ impl Organizer {
         Ok(to)
     }
 
+    /// Move/link/copy 'src' as-is into the library directory 'dir' (library relative), without classification.
+    pub async fn place_path(&self, src: &Path, task_id: Option<i64>, dir: &str) -> ApiResult<String> {
+        let dest = util::safe_join(&self.ctx.root, dir)?;
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let c = Classification {
+            category: self.library.category_of(dir),
+            title: name.clone(),
+            year: None,
+            season: None,
+            confidence: 1.0,
+            method: "manual".into(),
+        };
+        self.transfer(src, task_id, c, dest.join(util::sanitize_name(&name))).await
+    }
+
     /// Classify and move/link/copy 'src' into the library. Returns the library relative destination.
     pub async fn organize_path(&self, src: &Path, task_id: Option<i64>, manual: Option<Classification>) -> ApiResult<String> {
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let c = match manual {
+            Some(c) => c,
+            None => self.classify(&name, &self.collect_files(src)).await,
+        };
+        let target = self.final_target(src, &c);
+        self.transfer(src, task_id, c, target).await
+    }
+
+    /// Move/link/copy 'src' to 'target' (a directory's files are merged into 'target').
+    async fn transfer(&self, src: &Path, task_id: Option<i64>, c: Classification, target: PathBuf) -> ApiResult<String> {
         let _g = self.lock.lock().await;
         let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let files = self.collect_files(src);
-        let c = match manual {
-            Some(c) => c,
-            None => self.classify(&name, &files).await,
-        };
-        let target = self.final_target(src, &c);
         let mode = self.ctx.cfg().organize.move_mode;
         let batch = util::random_hex(8);
         let src_is_dir = src.is_dir();
@@ -397,55 +423,6 @@ impl Organizer {
         Ok(out)
     }
 
-    pub async fn log(&self, limit: i64) -> ApiResult<Vec<LogEntry>> {
-        Ok(sqlx::query_as::<_, LogEntry>("SELECT * FROM organize_log ORDER BY id DESC LIMIT ?")
-            .bind(limit)
-            .fetch_all(&self.ctx.db)
-            .await?)
-    }
-
-    /// Undo a whole organize batch: move files back to where they came from.
-    pub async fn undo(&self, batch: &str) -> ApiResult<usize> {
-        let _g = self.lock.lock().await;
-        let rows = sqlx::query_as::<_, LogEntry>("SELECT * FROM organize_log WHERE batch=? AND state='done' ORDER BY id DESC")
-            .bind(batch)
-            .fetch_all(&self.ctx.db)
-            .await?;
-        if rows.is_empty() {
-            return Err(AppError::NotFound("nothing to undo".into()));
-        }
-        let mut n = 0;
-        for r in &rows {
-            let (from, to) = (PathBuf::from(&r.from_path), PathBuf::from(&r.to_path));
-            if !to.exists() {
-                continue;
-            }
-            let res = if r.mode == "move" {
-                util::move_path(&to, &util::unique_path(&from)).await
-            } else {
-                util::remove_any(&to).await
-            };
-            res?;
-            if let Some(rel) = util::rel_path(&self.ctx.root, &to) {
-                self.library.forget(&rel).await;
-            }
-            prune_empty_dirs(to.parent(), &self.ctx.root);
-            sqlx::query("UPDATE organize_log SET state='undone' WHERE id=?")
-                .bind(r.id)
-                .execute(&self.ctx.db)
-                .await?;
-            n += 1;
-        }
-        if let Some(tid) = rows[0].task_id {
-            sqlx::query("UPDATE tasks SET status='complete', organized_path=NULL WHERE id=?")
-                .bind(tid)
-                .execute(&self.ctx.db)
-                .await?;
-        }
-        self.ctx.emit(Event::LibraryChanged);
-        Ok(n)
-    }
-
     /// Re-file an item already inside the library under a different category/title.
     pub async fn reclassify(&self, rel: &str, c: Classification) -> ApiResult<String> {
         if !classify::CATEGORIES.contains(&c.category.as_str()) {
@@ -485,6 +462,14 @@ impl Organizer {
         self.ctx.emit(Event::LibraryChanged);
         Ok(to)
     }
+}
+
+/// The user chosen save directory stored in a task's options.
+fn save_dir_of(options: &str) -> Option<String> {
+    serde_json::from_str::<crate::download::AddOptions>(options)
+        .ok()?
+        .save_dir()
+        .map(str::to_string)
 }
 
 /// Remove now-empty directories walking up towards (but never including) root.

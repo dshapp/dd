@@ -14,6 +14,32 @@ export type Item = {
 }
 export type DirEntry = { name: string; path: string; is_dir: boolean; size: number; mtime: number; kind: string; id: number | null; children: number | null }
 
+const normTitle = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+
+/**
+ * Merge incoming search results into an existing list, mirroring the server's `merge`: de-duplicate by
+ * info hash (or normalized title + size in MiB), keep max seeders/leechers, fill missing links, join sources.
+ */
+export function mergeResults(base: SearchResult[], incoming: SearchResult[]): SearchResult[] {
+  const keyOf = (r: SearchResult) => r.info_hash?.toLowerCase() || `${normTitle(r.title)}:${Math.floor(r.size / (1024 * 1024))}`
+  const out = base.slice()
+  const idx = new Map(out.map((r, i) => [keyOf(r), i]))
+  for (const r of incoming) {
+    const k = keyOf(r)
+    const i = idx.get(k)
+    if (i === undefined) { idx.set(k, out.length); out.push(r); continue }
+    const e = out[i]
+    const sources = e.source.split(', ')
+    out[i] = {
+      ...e,
+      seeders: Math.max(e.seeders, r.seeders), leechers: Math.max(e.leechers, r.leechers),
+      magnet: e.magnet || r.magnet, torrent_url: e.torrent_url || r.torrent_url, size: e.size || r.size,
+      source: sources.includes(r.source) ? e.source : `${e.source}, ${r.source}`,
+    }
+  }
+  return out
+}
+
 const TOKEN_KEY = 'reshub_token'
 export const auth = {
   get token() { return localStorage.getItem(TOKEN_KEY) || '' },
@@ -90,4 +116,24 @@ export function choosePlayback(info: { browser_playable: boolean; hls: string | 
   }
   if (info.hls) return { mode: 'hls', url: info.hls }
   return { mode: 'direct', url: info.direct }
+}
+
+export function timeAgo(iso: string | number | null | undefined): string {
+  if (!iso) return '-'
+  const t = typeof iso === 'number' ? iso * 1000 : new Date(iso).getTime()
+  const s = Math.round((Date.now() - t) / 1000)
+  if (s < 60) return '刚刚'
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前'
+  if (s < 86400) return Math.floor(s / 3600) + ' 小时前'
+  if (s < 86400 * 30) return Math.floor(s / 86400) + ' 天前'
+  return new Date(t).toLocaleDateString()
+}
+
+export async function copyText(text: string) {
+  try { await navigator.clipboard.writeText(text); return true } catch {
+    // clipboard API is unavailable on plain http (non-localhost) origins
+    const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'
+    document.body.appendChild(ta); ta.select()
+    const ok = document.execCommand('copy'); ta.remove(); return ok
+  }
 }

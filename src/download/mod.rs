@@ -63,6 +63,17 @@ pub struct AddOptions {
     /// Extra mirrors for the same file (multi-source download)
     pub mirrors: Vec<String>,
     pub paused: bool,
+    /// Proxy for this task: a proxy name, an http:// URL or "direct"; empty = follow the proxy rules
+    pub proxy: String,
+    /// Library-relative directory to save the finished download into (skips automatic classification)
+    pub save_dir: Option<String>,
+}
+
+impl AddOptions {
+    /// The chosen save directory, if any ("" and "/" mean none).
+    pub fn save_dir(&self) -> Option<&str> {
+        self.save_dir.as_deref().map(|s| s.trim().trim_matches('/')).filter(|s| !s.is_empty())
+    }
 }
 
 pub struct Downloader {
@@ -119,12 +130,14 @@ impl Downloader {
     }
 
     /// Add a download from a URI (http, https, ftp, sftp, magnet, thunder...).
-    pub async fn add_uri(&self, raw: &str, opts: AddOptions, auto_organize: bool) -> ApiResult<Task> {
+    pub async fn add_uri(&self, raw: &str, mut opts: AddOptions, auto_organize: bool) -> ApiResult<Task> {
         let parsed = uri::normalize(raw).map_err(AppError::bad)?;
         self.check_space()?;
+        self.check_save_dir(&mut opts)?;
+        self.check_proxy(&opts)?;
         // Torrent links coming from indexers: fetch them ourselves so redirects to magnet links work.
         if parsed.kind == "torrent-url" {
-            match self.fetch_torrent_link(&parsed.uri).await {
+            match self.fetch_torrent_link(&parsed.uri, &opts).await {
                 Ok(uri::Fetched::Magnet(m)) => return Box::pin(self.add_uri(&m, opts, auto_organize)).await,
                 Ok(uri::Fetched::Torrent(bytes)) => {
                     let name = uri::name_from_url(&parsed.uri);
@@ -144,8 +157,10 @@ impl Downloader {
         self.get(id).await
     }
 
-    pub async fn add_torrent(&self, bytes: &[u8], name: &str, opts: AddOptions, auto_organize: bool) -> ApiResult<Task> {
+    pub async fn add_torrent(&self, bytes: &[u8], name: &str, mut opts: AddOptions, auto_organize: bool) -> ApiResult<Task> {
         self.check_space()?;
+        self.check_save_dir(&mut opts)?;
+        self.check_proxy(&opts)?;
         let kind = if name.ends_with(".meta4") || name.ends_with(".metalink") {
             "metalink"
         } else {
@@ -164,11 +179,54 @@ impl Downloader {
         self.get(id).await
     }
 
-    async fn fetch_torrent_link(&self, url: &str) -> anyhow::Result<uri::Fetched> {
-        let client = reqwest::Client::builder()
+    /// Normalize the save directory to "a/b" and make sure it stays inside the library and is not a file.
+    fn check_save_dir(&self, opts: &mut AddOptions) -> ApiResult<()> {
+        let Some(d) = opts.save_dir() else {
+            opts.save_dir = None;
+            return Ok(());
+        };
+        let norm: Vec<&str> = d.split(['/', '\\']).map(str::trim).filter(|s| !s.is_empty() && *s != ".").collect();
+        let norm = norm.join("/");
+        let p = util::safe_join(&self.ctx.root, &norm)?;
+        if p.exists() && !p.is_dir() {
+            return Err(AppError::bad(format!("save directory \"{norm}\" is a file")));
+        }
+        opts.save_dir = if norm.is_empty() { None } else { Some(norm) };
+        Ok(())
+    }
+
+    fn check_proxy(&self, opts: &AddOptions) -> ApiResult<()> {
+        if opts.proxy.trim().is_empty() {
+            return Ok(());
+        }
+        let cfg = self.ctx.cfg();
+        let url = cfg.resolve_proxy(&opts.proxy, "");
+        if opts.proxy.trim() != crate::config::DIRECT && url.is_empty() {
+            return Err(AppError::bad(format!("unknown proxy \"{}\"", opts.proxy)));
+        }
+        if !url.is_empty() && !crate::config::is_aria2_proxy(&url) {
+            return Err(AppError::bad(format!("{url} is not an HTTP proxy; aria2 only supports http:// proxies")));
+        }
+        Ok(())
+    }
+
+    /// Proxy URL for one link: per-task choice, then rules, then the default download proxy ("" = direct).
+    fn proxy_for(&self, uri: &str, kind: &str, opts: &AddOptions) -> String {
+        let cfg = self.ctx.cfg();
+        cfg.download_proxy_for(uri, kind, &opts.proxy).unwrap_or_else(|| cfg.download_default_proxy())
+    }
+
+    async fn fetch_torrent_link(&self, url: &str, opts: &AddOptions) -> anyhow::Result<uri::Fetched> {
+        let mut b = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()?;
+            .timeout(Duration::from_secs(20));
+        let proxy = self.proxy_for(url, "torrent-url", opts);
+        b = if proxy.is_empty() {
+            b.no_proxy()
+        } else {
+            b.proxy(reqwest::Proxy::all(&proxy)?)
+        };
+        let client = b.build()?;
         let mut cur = url.to_string();
         for _ in 0..5 {
             let r = client.get(&cur).send().await?;
@@ -243,6 +301,15 @@ impl Downloader {
         }
         if t.status == "paused" {
             o.insert("pause".into(), json!("true"));
+        }
+        // per-task proxy: set only when a task choice or a rule applies, otherwise aria2's global --all-proxy is used.
+        // An empty value makes aria2 connect directly for this task.
+        if let Some(p) = self.ctx.cfg().download_proxy_for(&t.source, &t.kind, &opts.proxy) {
+            if p.is_empty() || crate::config::is_aria2_proxy(&p) {
+                o.insert("all-proxy".into(), json!(p));
+            } else {
+                tracing::warn!("task {id}: proxy {p} is not an HTTP proxy, ignored");
+            }
         }
         let o = Value::Object(o);
         // uploaded .torrent / .metalink files are stored locally; metalink URLs go through addUri
@@ -604,7 +671,8 @@ impl Downloader {
             }
             tracing::info!("task {} finished: {}", t.id, name);
             self.ctx.emit(Event::TaskFinished { id: t.id, name: name.clone() });
-            if t.auto_organize && self.ctx.cfg().organize.auto {
+            let save_dir = serde_json::from_str::<AddOptions>(&t.options).ok().is_some_and(|o| o.save_dir().is_some());
+            if save_dir || (t.auto_organize && self.ctx.cfg().organize.auto) {
                 let _ = self.finished_tx.send(t.id);
             }
             return;

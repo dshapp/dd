@@ -1,12 +1,78 @@
-html, body, #root { height: 100%; margin: 0; }
-.logo { height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 20px; font-weight: 700; font-size: 18px; color: #fff; }
-.page { padding: 16px; max-width: 1600px; margin: 0 auto; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-.tile { border-radius: 8px; overflow: hidden; cursor: pointer; position: relative; background: rgba(127,127,127,.08); }
-.tile .thumb { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center; font-size: 42px; overflow: hidden; }
-.tile .thumb img { width: 100%; height: 100%; object-fit: cover; }
-.tile .name { padding: 6px 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tile:hover { outline: 2px solid #3b6cf6; }
-.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
-video { background: #000; }
-@media (max-width: 768px) { .page { padding: 8px; } .hide-mobile { display: none !important; } }
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e7eaef;
+  --border: #e3e6eb;
+  --fg: #0f1419;
+  --muted: #667085;
+  --primary: #4f6bff;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(79, 107, 255, 0.1);
+  --danger: #e5484d;
+  --success: #2fa36b;
+  --warning: #d9822b;
+  color-scheme: light;
+}
+.dark {
+  --bg: #0b0d12;
+  --surface: #13161d;
+  --surface-2: #1a1e27;
+  --surface-3: #242935;
+  --border: #252a35;
+  --fg: #e8eaef;
+  --muted: #8b93a5;
+  --primary: #6b83ff;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(107, 131, 255, 0.14);
+  --danger: #ff6369;
+  --success: #3dd68c;
+  --warning: #f5a524;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--border);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-primary: var(--primary);
+  --color-primary-fg: var(--primary-fg);
+  --color-primary-soft: var(--primary-soft);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-bg text-fg antialiased; -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
+::selection { background: var(--primary-soft); }
+* { scrollbar-width: thin; scrollbar-color: var(--surface-3) transparent; }
+
+.pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+.pt-safe { padding-top: env(safe-area-inset-top); }
+
+dialog { color: inherit; }
+dialog::backdrop { background: rgb(0 0 0 / 0.45); backdrop-filter: blur(2px); }
+dialog[open] { animation: dlg-in 0.18s ease-out; }
+@keyframes dlg-in { from { opacity: 0; transform: translateY(12px) scale(0.99); } to { opacity: 1; transform: none; } }
+@media (max-width: 639px) {
+  dialog.sheet[open] { animation: sheet-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+}
+@keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+.animate-toast { animation: toast-in 0.2s ease-out; }
+@keyframes stripes { from { background-position: 0 0; } to { background-position: 20px 0; } }
+.progress-active { background-image: linear-gradient(45deg, rgb(255 255 255 / 0.18) 25%, transparent 25%, transparent 50%, rgb(255 255 255 / 0.18) 50%, rgb(255 255 255 / 0.18) 75%, transparent 75%); background-size: 20px 20px; animation: stripes 1s linear infinite; }
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+video::cue { background: rgb(0 0 0 / 0.6); font-size: 1.05em; }

@@ -1,4 +1,5 @@
 target/
+/bundle/
 node_modules/
 web/dist/
 /data/
@@ -8,3 +9,5 @@ web/dist/
 .DS_Store
 reshub.toml
 e2e/last-report.json
+/docker/bin/
+/dist/

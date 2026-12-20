@@ -5,12 +5,12 @@
 
 | 能力 | 实现（复用的开源组件） |
 |---|---|
-| 资源搜索 | Torznab 协议对接 **Jackett / Prowlarr**（覆盖数百站点）+ 内置 nyaa、YTS、apibay(TPB)、1337x；并发聚合、按 info-hash 去重、超时与熔断 |
+| 资源搜索 | Torznab 协议对接 **Jackett / Prowlarr**（覆盖数百站点）+ 22 个内置来源（综合 / 影视 / 动漫，见下文）；并发聚合、按 info-hash 去重、超时与熔断 |
 | 下载 | **aria2**（托管子进程，JSON-RPC）：HTTP/HTTPS/FTP/SFTP/磁力/种子/Metalink，多连接分片、断点续传、多源镜像、限速、DHT/PEX/LPD；迅雷 thunder:// 等链接自动解码；进程或引擎崩溃后自动续传 |
-| 整理 | 自研 guessit 风格名称解析（中英文/剧集/动漫）+ 规则分类，置信度低时调用 **OpenAI 兼容 LLM**（DeepSeek / OpenAI / 本地 Ollama）；目录 `分类/标题 (年份)/`、`剧集/标题/Season 01/`；移动 / 硬链接（可继续做种）/ 复制；全部可撤销，崩溃安全 |
+| 整理 | 自研 guessit 风格名称解析（中英文/剧集/动漫）+ 规则分类，置信度低时调用 **OpenAI 兼容 LLM**（DeepSeek / OpenAI / 本地 Ollama）；目录 `分类/标题 (年份)/`、`剧集/标题/Season 01/`；移动 / 硬链接（可继续做种）/ 复制；崩溃安全 |
 | 访问 | HTTP 直链（Range）、**WebDAV**（dav-server）、**FTP**（libunftp）、**SMB**（Linux 托管 Samba smbd；macOS / Windows 使用系统共享）、**RSS** 输出与订阅自动下载 |
 | 播放 | 浏览器直接播放；不支持的编码（MKV/HEVC/AC3/DTS…）由 **ffmpeg** 按需 HLS 转码（H.264 只转封装，支持 VideoToolbox/NVENC/QSV/VAAPI 硬件编码，可任意拖动）；SRT/VTT 字幕；视频/图片/音频缩略图 |
-| 管理后台 | React + Ant Design：搜索、下载（实时速度/连接数/BT 文件选择）、媒体库、文件管理（上传/重命名/移动/删除/改分类）、图片浏览、整理记录、RSS、设置、用户（管理员 / 只读） |
+| 管理后台 | React + Ant Design：顶部导航 + 全站搜索（本地文件与网络资源聚合）、下载（默认首页，实时速度/连接数/BT 文件选择）、媒体库、文件管理（上传/重命名/移动/删除/改分类）、图片浏览、RSS、设置与状态（仅管理员）、用户（管理员 / 只读） |
 
 ## 快速开始
 
@@ -25,6 +25,30 @@ sudo apt install aria2 ffmpeg        # Debian/Ubuntu
 ./reshub service                     # 输出 systemd / launchd / Windows 服务配置
 ```
 
+### 下载
+
+在 GitHub Releases 页面下载对应平台的包（附 `SHA256SUMS.txt`）：
+
+| 文件 | 说明 |
+|---|---|
+| `reshub-<版本>-<平台>-full.tar.gz / .zip` | **单文件版**：aria2 + ffmpeg 已内嵌（Linux amd64 / arm64 / armv7、Windows x64） |
+| `reshub-<版本>-<平台>.tar.gz / .zip` | 精简版：reshub + 附带的 aria2c，ffmpeg 需自行安装（另有 macOS、Windows ARM） |
+
+发版：推送 `v*` 标签（如 `git tag v0.1.0 && git push origin v0.1.0`），GitHub Actions 自动构建全部平台并发布 Release 与 ghcr.io 镜像。
+
+**单文件版（无需 Docker，适合 NAS / ARM 小板子）**：发行包中 `*-full` 版本已把 aria2c、ffmpeg、ffprobe 内嵌进 `reshub`，
+下载后 `chmod +x reshub && ./reshub` 即可。首次启动时解压到 `data/bin/`（只解压一次，升级后自动更新；
+不会增加常驻内存）。查找顺序：配置中的路径 → 内嵌 → 程序同目录 / `bin/` → PATH；设置 `RESHUB_NO_BUNDLED=1` 可禁用内嵌版本。
+自行构建：
+
+```bash
+scripts/fetch-bundle.sh aarch64-unknown-linux-musl          # 生成 bundle/<target>/*.zst
+cargo zigbuild --release --features bundled --target aarch64-unknown-linux-musl
+# 可用自己裁剪编译的 ffmpeg 减小体积：FFMPEG_BIN=... FFPROBE_BIN=... scripts/fetch-bundle.sh <target>
+```
+
+内嵌的 aria2 与 ffmpeg 为 GPL 软件，以未修改的独立程序形式分发，许可证见发行包 `licenses/`。
+
 Docker（含 aria2 + ffmpeg + samba，多架构）：`docker compose -f docker/docker-compose.yml up -d`
 
 ### 常用环境变量
@@ -34,7 +58,15 @@ Docker（含 aria2 + ffmpeg + samba，多架构）：`docker compose -f docker/d
 完整配置见 [config/reshub.example.toml](config/reshub.example.toml)，绝大多数选项也可在网页「设置」中修改。
 
 ### 搜索来源
-内置来源开箱即用（可能受网络环境限制，可在设置里配置代理或镜像 `search.base_urls`）。
+内置来源开箱即用（可能受网络环境限制，可在设置里配置代理或镜像 `search.base_urls`，每个来源自带多个镜像自动切换）：
+
+| 类型 | 来源 |
+|---|---|
+| 综合 | Knaben（元搜索，聚合数十站点）、The Pirate Bay (apibay)、Torrents-CSV、BitSearch、BT4G、LimeTorrents、TorrentDownloads、KickassTorrents、TorrentKitty、Rutor、Internet Archive、1337x（默认关闭） |
+| 电影 | YTS |
+| 动漫 / ACG | Nyaa、动漫花园、蜜柑计划、萌番组、ACG.RIP、爱恋动漫、漫猫动漫、SubsPlease |
+| 成人（默认关闭） | Sukebei |
+
 推荐自建 [Jackett](https://github.com/Jackett/Jackett) 或 [Prowlarr](https://github.com/Prowlarr/Prowlarr)，把 Torznab 地址与 API Key 填到「设置 → 搜索」。
 
 ### 访问方式

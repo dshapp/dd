@@ -398,6 +398,15 @@ async function main() {
     eq(a.organized_path, 'TV Shows/Some Show/Season 02/Some.Show.S02E05.720p.WEB-DL.mp4')
     eq(b.organized_path, 'Software/ubuntu-24.04-desktop-amd64/ubuntu-24.04-desktop-amd64.iso')
   })
+  await check('指定保存目录（跳过自动分类，即使关闭自动整理）', async () => {
+    const r = await api('/tasks', { body: { uris: [httpFx.url + '/files/Some.Show.S02E05.720p.WEB-DL.mp4?x=savedir'], options: { save_dir: '/Custom/Shows/', out: 'ep5.mp4' }, auto_organize: false } })
+    eq(JSON.parse(r.added[0].options).save_dir, 'Custom/Shows')
+    const t = await waitTask(r.added[0].id, ['organized'])
+    eq(t.organized_path, 'Custom/Shows/ep5.mp4')
+    assert(fs.existsSync(path.join(appDir, 'library', 'Custom/Shows/ep5.mp4')), 'file in save dir')
+    const err = await api('/tasks', { body: { uris: [httpFx.url + '/files/small.bin'], options: { save_dir: '../escape' } } }).then(() => null, (e) => e)
+    eq(err && err.status, 400, 'path traversal rejected')
+  })
   await check('自定义请求头（Cookie/Referer）与自定义文件名', async () => {
     const r = await api('/tasks', { body: { uris: [httpFx.url + '/auth-only'], options: { headers: ['Cookie: k=v', 'Referer: https://ref.example/'], out: 'Renamed File.bin' }, auto_organize: false } })
     const t = await waitTask(r.added[0].id, ['complete'])
@@ -628,17 +637,6 @@ async function main() {
       ['Oppenheimer.2023.IMAX.2160p.WEB-DL.DDP5.1.H.265.mkv', 'Movies/Oppenheimer (2023)'],
     ]
     for (const [n, want] of cases) eq((await api('/organize/preview', { body: { name: n } })).target, want, n)
-  })
-  let batch
-  await check('整理记录 + 一键撤销（文件移回、空目录清理、任务状态恢复）', async () => {
-    const log = await api('/organize/log')
-    const e = log.find((x) => x.task_id === bigId)
-    batch = e.batch
-    const r = await api('/organize/undo/' + batch, { method: 'POST' })
-    eq(r.undone, 1)
-    assert(!fs.existsSync(path.join(appDir, 'library/Movies/Big Buck Bunny (2008)')), 'dir not pruned')
-    eq((await task(bigId)).status, 'complete')
-    eq((await api('/organize/undo/' + batch, { method: 'POST', raw: true })).status, 404)
   })
   await check('手动重新整理任务', async () => {
     const r = await api('/tasks/' + bigId + '/organize', { method: 'POST' })

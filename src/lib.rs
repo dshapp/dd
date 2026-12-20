@@ -1,4 +1,19 @@
 pub mod auth;
+#[cfg(feature = "bundled")]
+pub mod bundled;
+#[cfg(not(feature = "bundled"))]
+pub mod bundled {
+    pub fn enabled() -> bool {
+        false
+    }
+    pub fn names() -> Vec<&'static str> {
+        vec![]
+    }
+    pub fn path(_name: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+    pub fn init(_data_dir: &std::path::Path) {}
+}
 pub mod config;
 pub mod ctx;
 pub mod db;
@@ -44,6 +59,7 @@ pub async fn build(cfg_path: &Path, start_background: bool) -> anyhow::Result<Ap
     let db = db::connect(&data_dir).await?;
     auth::ensure_admin(&db, &data_dir).await?;
     let auth = auth::Auth::load(&data_dir)?;
+    bundled::init(&data_dir);
     let ffmpeg = util::find_binary(&cfg.transcode.ffmpeg_path, "ffmpeg");
     let ffprobe = util::find_binary(&cfg.transcode.ffprobe_path, "ffprobe");
     let ctx = Arc::new(ctx::Ctx::new(

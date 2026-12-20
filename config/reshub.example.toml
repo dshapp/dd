@@ -29,7 +29,20 @@ all_proxy = ""
 [search]
 timeout_ms = 10000
 proxy = ""                # http://127.0.0.1:7890 或 socks5://127.0.0.1:1080
-builtin = ["nyaa", "yts", "apibay", "1337x"]
+# 内置来源（完整列表见 README）。默认未启用：1337x（常被 Cloudflare 拦截）、sukebei（成人）
+builtin = ["knaben", "apibay", "torrentscsv", "bitsearch", "bt4g", "limetorrents", "torrentdownloads", "kickass",
+           "torrentkitty", "rutor", "archive", "yts", "nyaa", "dmhy", "mikan", "bangumimoe", "acgrip", "kisssub",
+           "comicat", "subsplease"]
+# 镜像覆盖，逗号分隔多个，会优先于内置镜像依次尝试
+# [search.base_urls]
+# yts = "https://yts.example"
+
+# 网页搜索引擎：搜索含磁力 / 种子的网页并提取链接（kind: brave | duckduckgo | bing | google | searxng）
+# Google 需填 api_key + cx（Custom Search API）；searxng 需填 url（实例需开启 json 输出）
+# [[search.engines]]
+# kind = "brave"
+# suffix = "magnet torrent"
+# max_pages = 8
 
 # Jackett：在 Jackett 网页复制 "Torznab Feed"（indexers/all 聚合所有已添加站点）
 [[search.torznab]]

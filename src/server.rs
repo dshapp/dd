@@ -106,6 +106,9 @@ pub fn router(st: AppState) -> Router {
         .route("/users/{name}", delete(delete_user))
         .route("/search", get(search))
         .route("/search/providers", get(search_providers))
+        .route("/search/builtin", get(search_builtin))
+        .route("/search/engines", get(search_engine_kinds))
+        .route("/search/stream", get(search_stream))
         .route("/search/resolve", post(search_resolve))
         .route("/tasks", get(list_tasks).post(add_tasks))
         .route("/tasks/torrent", post(add_torrent).layer(DefaultBodyLimit::max(64 * 1024 * 1024)))
@@ -135,13 +138,12 @@ pub fn router(st: AppState) -> Router {
         .route("/fs/reclassify", post(fs_reclassify))
         .route("/organize/run", post(organize_run))
         .route("/organize/preview", post(organize_preview))
-        .route("/organize/log", get(organize_log))
-        .route("/organize/undo/{batch}", post(organize_undo))
         .route("/rss", get(rss_list).post(rss_add))
         .route("/rss/{id}", put(rss_update).delete(rss_delete))
         .route("/rss/{id}/check", post(rss_check))
         .route("/system/status", get(status))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/proxies", get(list_proxies))
         .route("/ws", get(ws));
     Router::new()
         .nest("/api", api)
@@ -155,7 +157,9 @@ pub fn router(st: AppState) -> Router {
                     .and(tower_http::compression::predicate::NotForContentType::new("audio/"))
                     .and(tower_http::compression::predicate::NotForContentType::new("image/"))
                     .and(tower_http::compression::predicate::NotForContentType::const_new("application/octet-stream"))
-                    .and(tower_http::compression::predicate::NotForContentType::const_new("video/mp2t")),
+                    .and(tower_http::compression::predicate::NotForContentType::const_new("video/mp2t"))
+                    // streamed search progress must not be buffered by the compressor
+                    .and(tower_http::compression::predicate::NotForContentType::const_new("application/x-ndjson")),
             ),
         )
         // WebDAV streams its own bodies; keep it outside the compression layer
@@ -257,6 +261,48 @@ async fn search(State(st): State<AppState>, _u: SessionUser, Query(q): Query<Sea
 
 async fn search_providers(State(st): State<AppState>, _u: SessionUser) -> Json<Value> {
     Json(json!(st.search.provider_names()))
+}
+
+/// Search every selected source and stream NDJSON lines: one `start`, one `provider` per source as it
+/// finishes (carrying that source's results), then a `done` line carrying the merged, de-duplicated results of all sources.
+async fn search_stream(State(st): State<AppState>, _u: SessionUser, Query(q): Query<SearchQuery>) -> ApiResult<Response> {
+    if q.q.trim().is_empty() {
+        return Err(AppError::bad("empty query"));
+    }
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let search = st.search.clone();
+    tokio::spawn(async move {
+        let line = |v: &Value| format!("{v}\n");
+        let tx2 = tx.clone();
+        let res = search
+            .search_with(q, move |e| {
+                let _ = tx2.send(line(&json!(e)));
+            })
+            .await;
+        let mut done = serde_json::to_value(&res).unwrap_or_default();
+        done["type"] = json!("done");
+        let _ = tx.send(line(&done));
+    });
+    let stream = futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|s| (Ok::<_, std::io::Error>(bytes::Bytes::from(s)), rx))
+    });
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(stream))
+        .map_err(anyhow::Error::from)?)
+}
+
+async fn search_builtin(_u: SessionUser) -> Json<Value> {
+    Json(json!(crate::search::providers::CATALOG))
+}
+
+async fn search_engine_kinds(_u: SessionUser) -> Json<Value> {
+    Json(json!(crate::search::web::KINDS
+        .iter()
+        .map(|(k, l)| json!({"kind": k, "label": l}))
+        .collect::<Vec<_>>()))
 }
 
 #[derive(Deserialize)]
@@ -789,24 +835,6 @@ async fn organize_preview(State(st): State<AppState>, _u: SessionUser, Json(r): 
     ))
 }
 
-async fn organize_log(State(st): State<AppState>, _u: SessionUser) -> ApiResult<Json<Value>> {
-    let rows = st.org.log(500).await?;
-    let root = st.ctx.root.clone();
-    let rows: Vec<Value> = rows
-        .into_iter()
-        .map(|r| {
-            let mut v = json!(r);
-            v["to_rel"] = json!(util::rel_path(&root, std::path::Path::new(&r.to_path)).unwrap_or_default());
-            v
-        })
-        .collect();
-    Ok(Json(json!(rows)))
-}
-
-async fn organize_undo(State(st): State<AppState>, _a: Admin, Path(batch): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"undone": st.org.undo(&batch).await?})))
-}
-
 // ------------------------------------------------------------------ rss
 
 async fn rss_list(State(st): State<AppState>, _u: SessionUser) -> ApiResult<Json<Value>> {
@@ -932,7 +960,7 @@ fn base_url(st: &AppState, headers: &HeaderMap) -> String {
 
 // ------------------------------------------------------------------ system & settings
 
-async fn status(State(st): State<AppState>, _u: SessionUser) -> ApiResult<Json<Value>> {
+async fn status(State(st): State<AppState>, _a: Admin) -> ApiResult<Json<Value>> {
     let cfg = st.ctx.cfg();
     let a = &st.dl.aria2;
     let disk = |p: &std::path::Path| json!({"path": p.to_string_lossy(), "free": util::disk_free(p), "total": util::disk_total(p)});
@@ -965,6 +993,10 @@ async fn status(State(st): State<AppState>, _u: SessionUser) -> ApiResult<Json<V
     })))
 }
 
+async fn list_proxies(State(st): State<AppState>, _a: Admin) -> Json<Value> {
+    Json(json!(st.ctx.cfg().proxies))
+}
+
 async fn get_settings(State(st): State<AppState>, _a: Admin) -> Json<Value> {
     Json(json!(st.ctx.raw_cfg().masked()))
 }
@@ -972,6 +1004,10 @@ async fn get_settings(State(st): State<AppState>, _a: Admin) -> Json<Value> {
 async fn put_settings(State(st): State<AppState>, _a: Admin, Json(mut new): Json<crate::config::Config>) -> ApiResult<Json<Value>> {
     let old = st.ctx.raw_cfg();
     new.restore_secrets(&old);
+    let bad = new.download_proxy_errors();
+    if !bad.is_empty() {
+        return Err(AppError::bad(bad.join("；")));
+    }
     // fields that need a process restart are kept but reported
     let mut restart = vec![];
     if new.server.listen != old.server.listen
@@ -987,7 +1023,9 @@ async fn put_settings(State(st): State<AppState>, _a: Admin, Json(mut new): Json
         restart.push("ftp/smb");
     }
     crate::config::save(&st.ctx.cfg_path, &new)?;
-    let aria_changed = serde_json::to_value(&new.aria2).ok() != serde_json::to_value(&old.aria2).ok();
+    let aria_changed =
+        serde_json::to_value(&new.aria2).ok() != serde_json::to_value(&old.aria2).ok() || new.download_default_proxy() != old.download_default_proxy();
+    let search_changed = serde_json::to_value(&new.search).ok() != serde_json::to_value(&old.search).ok() || new.proxies != old.proxies;
     let only_limits = {
         let mut a = new.aria2.clone();
         a.max_download_limit = old.aria2.max_download_limit.clone();
@@ -996,6 +1034,10 @@ async fn put_settings(State(st): State<AppState>, _a: Admin, Json(mut new): Json
         serde_json::to_value(&a).ok() == serde_json::to_value(&old.aria2).ok()
     };
     st.ctx.set_cfg(new);
+    if search_changed {
+        // a new proxy / timeout / source list deserves a fresh chance for every source
+        st.search.reset();
+    }
     if aria_changed {
         if only_limits {
             st.dl.apply_global().await;

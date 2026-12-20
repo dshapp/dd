@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { choosePlayback, eta, fmtBytes, fmtDuration, encodePath } from './api'
+import { choosePlayback, eta, fmtBytes, fmtDuration, encodePath, mergeResults } from './api'
 
 const item = (o: any) => ({ id: 1, rel_path: 'a', name: 'a', category: '', kind: 'video', ext: 'mp4', size: 1, mtime: 0, added_at: '', duration: 10, width: null, height: null, vcodec: 'h264', acodec: 'aac', ...o })
 
@@ -35,5 +35,16 @@ describe('choosePlayback', () => {
   })
   it('falls back to direct without transcoder', () => {
     expect(choosePlayback({ browser_playable: false, hls: null, direct: '/d', item: item({ ext: 'avi' }) }, () => false).mode).toBe('direct')
+  })
+})
+
+describe('mergeResults', () => {
+  const r = (o: any) => ({ title: 't', size: 1 << 30, seeders: 0, leechers: 0, magnet: null, torrent_url: null, details: null, info_hash: null, source: 'x', category: '', published: null, ...o })
+  it('dedups across batches by hash and title', () => {
+    let v = mergeResults([], [r({ title: 'A', info_hash: 'abc', seeders: 5, source: 'x' }), r({ title: 'B.Movie', seeders: 3 })])
+    v = mergeResults(v, [r({ title: 'A2', info_hash: 'ABC', seeders: 9, source: 'y', magnet: 'm' }), r({ title: 'b movie', seeders: 1, source: 'z' }), r({ title: 'C' })])
+    expect(v.length).toBe(3)
+    expect(v[0]).toMatchObject({ title: 'A', seeders: 9, source: 'x, y', magnet: 'm' })
+    expect(v[1].source).toBe('x, z')
   })
 })

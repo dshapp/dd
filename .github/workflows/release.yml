@@ -1,7 +1,17 @@
 name: release
+# Push a tag like v0.1.0 to build every platform and publish a GitHub Release + ghcr.io image.
+# "Run workflow" (manual) builds everything and uploads artifacts without publishing.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   web:
     runs-on: ubuntu-latest
@@ -10,7 +20,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         with: { version: 10 }
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with: { node-version: 22, cache: pnpm, cache-dependency-path: web/pnpm-lock.yaml }
       - working-directory: web
         run: pnpm install --frozen-lockfile && pnpm exec vite build
       - uses: actions/upload-artifact@v4
@@ -22,65 +32,120 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl,      os: ubuntu-latest,  zig: true }
-          - { target: aarch64-unknown-linux-musl,     os: ubuntu-latest,  zig: true }
-          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest,  zig: true }
+          # full: also produce a single-file build with aria2c + ffmpeg + ffprobe embedded
+          - { target: x86_64-unknown-linux-musl,      os: ubuntu-latest,  zig: true, full: true }
+          - { target: aarch64-unknown-linux-musl,     os: ubuntu-latest,  zig: true, full: true }
+          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest,  zig: true, full: true }
           - { target: x86_64-apple-darwin,            os: macos-latest }
           - { target: aarch64-apple-darwin,           os: macos-latest }
-          - { target: x86_64-pc-windows-msvc,         os: windows-latest }
+          - { target: x86_64-pc-windows-msvc,         os: windows-latest, full: true }
           - { target: aarch64-pc-windows-msvc,        os: windows-latest }
     runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      # tag name for releases, short sha for manual runs
+      VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: web-dist, path: web/dist }
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: ${{ matrix.target }} }
+        with: { targets: "${{ matrix.target }}" }
       - uses: Swatinem/rust-cache@v2
-        with: { key: ${{ matrix.target }} }
-      - if: matrix.zig
-        run: pip install ziglang && cargo install cargo-zigbuild --locked
+        with: { key: "${{ matrix.target }}" }
+      - name: install zig toolchain
+        if: matrix.zig
+        run: |
+          pip install ziglang
+          cargo install cargo-zigbuild --locked
+      - name: install build tools (windows)
+        if: runner.os == 'Windows'
+        run: choco install -y nasm zstandard
+      - name: install zstd (linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y zstd
+
       - name: build
         shell: bash
         run: |
-          if [ "${{ matrix.zig }}" = "true" ]; then
-            cargo zigbuild --release --target ${{ matrix.target }}
-          else
-            cargo build --release --target ${{ matrix.target }}
-          fi
+          if [ "${{ matrix.zig }}" = "true" ]; then cargo zigbuild --release --target "$TARGET"
+          else cargo build --release --target "$TARGET"; fi
       - name: package
         shell: bash
+        run: bash scripts/package.sh "$TARGET" "${VERSION:0:12}" ""
+
+      - name: build (single file, bundled)
+        if: matrix.full
+        shell: bash
         run: |
-          name=reshub-${GITHUB_REF_NAME}-${{ matrix.target }}
-          mkdir -p "dist/$name"
-          cp target/${{ matrix.target }}/release/reshub* "dist/$name/" 2>/dev/null || true
-          rm -f "dist/$name"/*.d "dist/$name"/*.pdb
-          cp README.md config/reshub.example.toml "dist/$name/"
-          bash scripts/fetch-aria2.sh ${{ matrix.target }} "dist/$name"
-          cd dist
-          if [[ "${{ matrix.target }}" == *windows* ]]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
+          bash scripts/fetch-bundle.sh "$TARGET"
+          if [ "${{ matrix.zig }}" = "true" ]; then cargo zigbuild --release --features bundled --target "$TARGET"
+          else cargo build --release --features bundled --target "$TARGET"; fi
+          bash scripts/package.sh "$TARGET" "${VERSION:0:12}" full
+
+      - name: smoke test
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: bash
+        run: |
+          d=$(mktemp -d); cd "$d"
+          printf '[server]\nlisten="127.0.0.1:18080"\n' > reshub.toml
+          tar xzf "$GITHUB_WORKSPACE"/dist/*-full.tar.gz --strip-components=1
+          env -i PATH=/nonexistent HOME="$d" ./reshub > log.txt 2>&1 & pid=$!
+          for i in $(seq 30); do grep -q "aria2 .* running" log.txt && break; sleep 1; done
+          cat log.txt; kill $pid
+          grep -q "extracted bundled" log.txt && grep -q "aria2 .* running" log.txt
+          data/bin/ffmpeg -version | head -1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reshub-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, pattern: reshub-*, merge-multiple: true }
+      - name: checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/*.tar.gz
-            dist/*.zip
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: dist/*
 
   docker:
-    needs: web
+    # reuses the static musl binaries from 'build' instead of compiling Rust under QEMU
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
     runs-on: ubuntu-latest
     permissions: { contents: read, packages: write }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: web-dist, path: web/dist }
+        with: { path: dist, pattern: reshub-*-linux-*, merge-multiple: true }
+      - name: stage binaries per docker arch
+        run: |
+          for p in amd64:x86_64-unknown-linux-musl arm64:aarch64-unknown-linux-musl arm:armv7-unknown-linux-musleabihf; do
+            arch=${p%%:*}; target=${p#*:}
+            mkdir -p "docker/bin/$arch"
+            tar xzf dist/reshub-*-"$target".tar.gz -C "docker/bin/$arch" --strip-components=1 --wildcards '*/reshub'
+          done
+          ls -R docker/bin
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
-        with: { registry: ghcr.io, username: ${{ github.actor }}, password: ${{ secrets.GITHUB_TOKEN }} }
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - uses: docker/build-push-action@v6
         with:
-          context: .
-          file: docker/Dockerfile
+          context: docker
+          file: docker/Dockerfile.release
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }},ghcr.io/${{ github.repository }}:latest
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }},${{ env.IMAGE }}:latest

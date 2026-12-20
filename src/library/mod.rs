@@ -55,6 +55,9 @@ pub struct ItemQuery {
     pub size: i64,
 }
 
+/// SQL predicate matching sidecar files that should not appear as standalone library entries.
+pub const SIDECAR_SQL: &str = "kind IN ('subtitle', 'torrent') OR (kind = 'image' AND (lower(name) LIKE 'poster.%' OR lower(name) LIKE 'cover.%' OR lower(name) LIKE 'folder.%' OR lower(name) LIKE 'fanart.%' OR lower(name) LIKE '%-poster.%' OR lower(name) LIKE 'backdrop.%'))";
+
 pub struct Library {
     pub ctx: Arc<Ctx>,
     pub media: Arc<media::Media>,
@@ -90,7 +93,7 @@ impl Library {
         });
     }
 
-    fn category_of(&self, rel: &str) -> String {
+    pub fn category_of(&self, rel: &str) -> String {
         let first = rel.split('/').next().unwrap_or("");
         let cfg = self.ctx.cfg();
         cfg.organize
@@ -261,8 +264,8 @@ impl Library {
             where_.push("kind = ?".into());
             binds.push(q.kind.clone());
         } else {
-            // sidecar files (subtitles, torrents) are shown inside folders, not as library entries
-            where_.push("kind NOT IN ('subtitle', 'torrent')".into());
+            // sidecar files (subtitles, torrents, artwork) are shown inside folders, not as library entries
+            where_.push(format!("NOT ({SIDECAR_SQL})"));
         }
         let order = match q.sort.as_str() {
             "name" => "name COLLATE NOCASE ASC",
@@ -348,9 +351,11 @@ impl Library {
     }
 
     pub async fn stats(&self) -> ApiResult<serde_json::Value> {
-        let rows: Vec<(String, i64, i64)> = sqlx::query_as("SELECT category, COUNT(*), COALESCE(SUM(size),0) FROM library_items GROUP BY category")
-            .fetch_all(&self.ctx.db)
-            .await?;
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
+            "SELECT category, COUNT(*), COALESCE(SUM(size),0) FROM library_items WHERE NOT ({SIDECAR_SQL}) GROUP BY category"
+        ))
+        .fetch_all(&self.ctx.db)
+        .await?;
         let kinds: Vec<(String, i64, i64)> = sqlx::query_as("SELECT kind, COUNT(*), COALESCE(SUM(size),0) FROM library_items GROUP BY kind")
             .fetch_all(&self.ctx.db)
             .await?;
