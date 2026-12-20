@@ -35,7 +35,12 @@ fn main() {
             hash ^= *b as u64;
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
-        let abs = fs::canonicalize(&src).unwrap();
+        // absolute, but not canonicalize(): on Windows that yields \\?\ verbatim paths
+        let abs = if src.is_absolute() {
+            src.clone()
+        } else {
+            env::current_dir().unwrap().join(&src)
+        };
         entries.push_str(&format!("    ({file:?}, include_bytes!({:?})),\n", abs.display().to_string()));
         found += 1;
     }
